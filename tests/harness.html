@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AI 비서실 — 웹 검증 하네스</title>
+<link rel="stylesheet" href="../styles.css" />
+<style>
+  #results {
+    position: fixed; left: 0; top: 0; z-index: 999;
+    max-width: 100%; max-height: 40vh; overflow: auto;
+    margin: 0; padding: 6px; background: rgba(0,0,0,.85); color: #b6f7c9;
+    font: 10px/1.35 ui-monospace, monospace; white-space: pre-wrap;
+  }
+  body.hide-results #results { display: none; }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <section id="login-gate" class="gate">
+    <div class="gate-card">
+      <div class="gate-mark" aria-hidden="true">🏢</div>
+      <p class="eyebrow">AI OFFICE</p>
+      <h1>AI 비서실</h1>
+      <p class="gate-sub">피클 AI와 메타 뮤즈가 같은 방에서 답합니다.</p>
+      <div id="google-button" class="google-slot"></div>
+      <p id="login-note" class="gate-note">허용된 Google 계정으로만 들어올 수 있어요.</p>
+      <p id="login-error" class="form-error" hidden></p>
+    </div>
+  </section>
+
+  <section id="app-view" class="app-view" hidden>
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">🏢</span><span class="brand-name">AI 비서실</span></div>
+      <div class="who"><span id="user-email" class="user-email"></span><button id="logout" class="ghost" type="button">나가기</button></div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="AI 비서실 탭">
+      <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="office">비서실 지시</button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="room">에이전트 채팅방</button>
+    </nav>
+
+    <section id="tab-office" class="panel" role="tabpanel" aria-label="비서실 지시">
+      <div class="target-row">
+        <span class="row-label">대상</span>
+        <div class="chips" id="target-chips" role="group" aria-label="답할 대상">
+          <button class="chip is-active" type="button" data-target="muse">메타 뮤즈</button>
+          <button class="chip" type="button" data-target="pickle">피클AI</button>
+        </div>
+      </div>
+      <div id="office-thread" class="thread" aria-live="polite"><p class="empty">아직 지시가 없어요.</p></div>
+      <form id="office-form" class="composer" autocomplete="off">
+        <textarea id="office-input" rows="1" placeholder="한 번만 묻는 질문을 입력하세요" aria-label="비서실 지시 입력"></textarea>
+        <button class="send" type="submit">보내기</button>
+      </form>
+      <p class="hint">25초마다 새 답변을 확인하고, 화면에 뜨면 바로 확인 처리해요.</p>
+    </section>
+
+    <section id="tab-room" class="panel" role="tabpanel" aria-label="에이전트 채팅방" hidden>
+      <div class="room-head">
+        <span class="row-label">3인 대화</span>
+        <div class="room-tools"><button id="tidy" class="ghost" type="button" aria-pressed="false">정리</button></div>
+      </div>
+      <div id="room-thread" class="thread" aria-live="polite"><p class="empty">아직 대화가 없어요.</p></div>
+      <div class="room-status" id="room-status"><span class="dot" aria-hidden="true"></span><span id="room-status-text">대기 중인 답변이 없어요.</span></div>
+      <div class="mode-row">
+        <div class="mode-toggle" role="group" aria-label="질문 방식">
+          <button class="is-active" type="button" data-mode="single">💬 1회 질문</button>
+          <button type="button" data-mode="meeting">🤝 자동 회의</button>
+        </div>
+        <div class="pills" id="turn-pills" role="group" aria-label="회의 턴 수" hidden>
+          <button type="button" data-turns="4" class="is-active">4턴</button>
+          <button type="button" data-turns="6">6턴</button>
+          <button type="button" data-turns="8">8턴</button>
+        </div>
+      </div>
+      <p class="hint" id="room-hint">한 번만 묻고 답을 받아요.</p>
+      <form id="room-form" class="composer" autocomplete="off">
+        <textarea id="room-input" rows="1" placeholder="질문을 입력하세요" aria-label="채팅방 메시지 입력"></textarea>
+        <button class="send" type="submit">보내기</button>
+      </form>
+      <p class="hint">28초마다 채팅방을 동기화해요.</p>
+    </section>
+
+    <p id="toast" class="toast" hidden role="status"></p>
+  </section>
+</div>
+
+<pre id="results"></pre>
+
+<script src="../config.js"></script>
+<script>
+/* ── 1) 테스트용 설정·가짜 Google·가짜 서버 ─────────────────────────── */
+window.AI_OFFICE_CONFIG = {
+  GOOGLE_CLIENT_ID: 'test-client-id.apps.googleusercontent.com',
+  RELAY_BASE_URL: 'https://relay.test',
+  POLL_OFFICE_MS: 999999,
+  POLL_ROOM_MS: 999999
+};
+
+window.google = {
+  accounts: { id: {
+    initialize: function (opts) { window.__googleInit = opts; },
+    renderButton: function (node, opts) {
+      window.__googleButton = opts;
+      var fake = document.createElement('button');
+      fake.type = 'button';
+      fake.className = 'ghost';
+      fake.textContent = 'Google 계정으로 로그인 (테스트)';
+      fake.addEventListener('click', function () {
+        if (window.__googleInit && window.__googleInit.callback) {
+          window.__googleInit.callback({ credential: 'fake-google-credential' });
+        }
+      });
+      node.appendChild(fake);
+    }
+  } }
+};
+
+function isoAt(hours, minutes) {
+  var d = new Date();
+  d.setHours(hours, minutes, 0, 0);
+  return d.toISOString();
+}
+
+function item(o) {
+  return Object.assign({
+    id: 'x', message: '', source: 'web', status: 'pending', reply: null,
+    created_at: isoAt(9, 0), replied_at: null, acked: false, acked_at: null,
+    meeting_id: null, topic: null, turn_index: 1, max_turns: 1, turns_left: 0,
+    answerer: 'muse', channel: 'room', seq: 0
+  }, o);
+}
+
+var MEETING = 'mtg_demo1';
+var OFFICE = [
+  item({ id: 'of_1', seq: 11, channel: 'office', message: '오늘 일본 매입액 정리해줘', created_at: isoAt(9, 2),
+    status: 'done', reply: '오늘 일본 매입은 3건, 합계 48,200엔입니다. 라쿠텐 2건(31,000엔) · 아마존 재판 1건(17,200엔)이에요. 소비세 환급 제외 기준도 그대로 적용했습니다.',
+    replied_at: isoAt(9, 3), acked: false }),
+  item({ id: 'of_2', seq: 12, channel: 'office', message: '내일 아침 브리핑에 통관 현황도 넣어줘', created_at: isoAt(9, 5),
+    status: 'pending' })
+];
+
+var ROOM = [
+  item({ id: 'rm_1', seq: 21, message: '어제 일본 매입 정리해줘', created_at: isoAt(8, 40), status: 'done',
+    reply: '어제 매입 2건, 32,400엔입니다. 모두 라쿠텐이고 부산 기장 자택으로 배송 신청했어요.', replied_at: isoAt(8, 41), acked: true }),
+  item({ id: 'rm_2', seq: 22, message: '신제품 아이디어 회의', created_at: isoAt(9, 10), source: 'agent-room',
+    meeting_id: MEETING, topic: '신제품 아이디어 회의', turn_index: 1, max_turns: 4, turns_left: 3,
+    status: 'done', reply: '구독형 케어 상품을 제안해요. 초기 부담을 낮추고 3개월마다 리필하는 구조면 재구매가 자연스럽게 붙습니다.',
+    replied_at: isoAt(9, 11), acked: true }),
+  item({ id: 'rm_3', seq: 23, source: 'pickle', answerer: 'pickle', created_at: isoAt(9, 12),
+    meeting_id: MEETING, topic: '신제품 아이디어 회의', turn_index: 2, max_turns: 4, turns_left: 2,
+    message: '[자동 회의 2/4] 신제품 아이디어 회의\n\n— 메타 뮤즈의 직전 답변\n> 구독형 케어 상품을 제안해요.\n\n위 맥락을 이어받아 2/4번째 발언을 해 주세요.',
+    status: 'done', reply: '실링 구조에 동의해요. 다만 첫 달 체험팩을 붙여야 이탈이 줄어듭니다. 재구매율 32%를 가정하면 6개월 안에 손익분기예요.',
+    replied_at: isoAt(9, 13), acked: true }),
+  item({ id: 'rm_4', seq: 24, source: 'agent-room', created_at: isoAt(9, 14),
+    meeting_id: MEETING, topic: '신제품 아이디어 회의', turn_index: 3, max_turns: 4, turns_left: 1,
+    message: '[자동 회의 3/4] 신제품 아이디어 회의\n\n— 피클AI의 직전 답변\n> 실링 구조에 동의해요.',
+    status: 'done', reply: '가격은 3단계로 나누고 2단계에 무료배송을 붙이는 편이 좋겠어요. 첫 달 체험팩은 1단계에만 넣습니다.',
+    replied_at: isoAt(9, 15), acked: true }),
+  item({ id: 'rm_5', seq: 25, source: 'pickle', answerer: 'pickle', created_at: isoAt(9, 16),
+    meeting_id: MEETING, topic: '신제품 아이디어 회의', turn_index: 4, max_turns: 4, turns_left: 0,
+    status: 'pending',
+    message: '[자동 회의 4/4] 신제품 아이디어 회의\n\n— 메타 뮤즈의 직전 답변\n> 가격은 3단계로 나누고…' })
+];
+
+window.__calls = [];
+function jsonResponse(status, body) {
+  return Promise.resolve({
+    status: status,
+    ok: status >= 200 && status < 300,
+    text: function () { return Promise.resolve(JSON.stringify(body)); }
+  });
+}
+
+window.fetch = function (url, opts) {
+  opts = opts || {};
+  var path = String(url).replace('https://relay.test', '');
+  var body = opts.body ? JSON.parse(opts.body) : null;
+  window.__calls.push({ path: path, method: opts.method || 'GET', body: body, headers: opts.headers || {} });
+
+  if (window.__force401 && path.indexOf('/api/auth/google') === -1) {
+    return jsonResponse(401, { detail: '세션이 만료되었습니다.' });
+  }
+  if (path === '/api/auth/google') {
+    return jsonResponse(200, {
+      ok: true, token: 'test-session-token', email: 'owner@example.com',
+      expires_at: Math.floor(Date.now() / 1000) + 86400, expires_in: 86400
+    });
+  }
+  if (path === '/api/auth/me') {
+    return jsonResponse(200, { ok: true, identity: 'user:owner@example.com', kind: 'session', email: 'owner@example.com' });
+  }
+  if (path.indexOf('/api/muse-chat/feed') === 0) {
+    var isOffice = path.indexOf('channel=office') !== -1;
+    return jsonResponse(200, { ok: true, count: isOffice ? OFFICE.length : ROOM.length, items: isOffice ? OFFICE : ROOM, read_only: true });
+  }
+  if (path.indexOf('/api/agent-chat/feed') === 0) {
+    return jsonResponse(200, { ok: true, count: ROOM.length, items: ROOM, meetings: [{ id: MEETING, topic: '신제품 아이디어 회의', max_turns: 4 }], read_only: true });
+  }
+  if (path === '/api/muse-chat/ack') {
+    return jsonResponse(200, { ok: true, acked: (body && body.ids) || [], missing: [] });
+  }
+  if (path === '/api/muse-chat/send') {
+    var turns = (body && body.meeting_turns) || 1;
+    var created = item({
+        id: 'itm_new', seq: 90, message: body.message, channel: body.channel,
+        source: turns >= 2 ? 'agent-room' : (body.target === 'pickle' ? 'pickle' : 'web'),
+        answerer: body.target === 'pickle' ? 'pickle' : 'muse',
+        created_at: new Date().toISOString(), status: 'pending',
+        meeting_id: turns >= 2 ? 'mtg_new' : null, topic: turns >= 2 ? body.message : null,
+        turn_index: 1, max_turns: turns, turns_left: Math.max(0, turns - 1)
+    });
+    if (created.channel === 'office') OFFICE.push(created); else ROOM.push(created);
+    return jsonResponse(200, { ok: true, item: created });
+  }
+  return jsonResponse(404, { detail: 'not found: ' + path });
+};
+
+/* 로그인된 상태로 시작 */
+sessionStorage.setItem('ai_office_session', JSON.stringify({
+  token: 'test-session-token', email: 'owner@example.com',
+  exp: Math.floor(Date.now() / 1000) + 3600
+}));
+if (new URLSearchParams(location.search).get('login') === '1') {
+  sessionStorage.removeItem('ai_office_session');
+}
+</script>
+<script src="../app.js"></script>
+<script>
+/* ── 2) 검증 러너 ─────────────────────────────────────────────────── */
+(function () {
+  var params = new URLSearchParams(location.search);
+  var scene = params.get('scene') || 'office';
+  var assert = params.get('assert') !== '0';
+  var results = [];
+
+  function check(name, ok, detail) {
+    results.push({ name: name, ok: !!ok, detail: detail === undefined ? '' : String(detail) });
+  }
+
+  function waitFor(fn, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var started = Date.now();
+      (function tick() {
+        var value;
+        try { value = fn(); } catch (e) { value = false; }
+        if (value) return resolve(value);
+        if (Date.now() - started > (timeoutMs || 4000)) return reject(new Error('timeout'));
+        setTimeout(tick, 20);
+      })();
+    });
+  }
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function textOf(node) { return node ? (node.textContent || '').trim() : ''; }
+
+  function all(selector) { return Array.prototype.slice.call(document.querySelectorAll(selector)); }
+
+  function publish() {
+    var failed = results.filter(function (r) { return !r.ok; });
+    var summary = { total: results.length, failed: failed.length, ok: failed.length === 0, results: results };
+    document.getElementById('results').textContent = JSON.stringify(summary, null, 1);
+    document.title = (failed.length === 0 ? 'PASS' : 'FAIL ' + failed.length) + ' / ' + results.length;
+  }
+
+  async function run() {
+    try {
+      await waitFor(function () { return !document.getElementById('app-view').hidden; });
+    } catch (e) {
+      check('앱 진입', false, 'app-view 가 열리지 않음');
+      publish();
+      return;
+    }
+
+    var api = window.AIOffice;
+    check('세션 복원 후 앱 진입', !document.getElementById('app-view').hidden);
+    check('로그인 게이트 숨김', document.getElementById('login-gate').hidden);
+    check('이메일 표시', textOf(document.getElementById('user-email')) === 'owner@example.com', textOf(document.getElementById('user-email')));
+    check('Google 버튼 렌더', !!window.__googleButton, JSON.stringify(window.__googleButton || {}));
+
+    /* ── 비서실 지시 탭 ── */
+    if (scene === 'office' && !assert) {
+      document.body.classList.add('hide-results');
+      publish();
+      return;
+    }
+
+    var officeCalls = window.__calls.filter(function (c) { return c.path.indexOf('/api/muse-chat/feed') === 0; });
+    check('비서실 피드 요청에 channel=office', officeCalls.length > 0 && officeCalls[0].path.indexOf('channel=office') !== -1,
+      officeCalls.length ? officeCalls[0].path : 'no call');
+    check('비서실 피드 Authorization 헤더', officeCalls.length > 0 && /^Bearer /.test(officeCalls[0].headers.Authorization || ''),
+      officeCalls.length ? officeCalls[0].headers.Authorization : '');
+
+    await sleep(60);
+    var officeBubbles = all('#office-thread .msg');
+    check('비서실: 질문 2 + 답변 1 말풍선', officeBubbles.length === 3, officeBubbles.length);
+    check('비서실: 내 말풍선 오른쪽(me)', all('#office-thread .msg.me').length === 2, all('#office-thread .msg.me').length);
+    check('비서실: 뮤즈 답변 말풍선', all('#office-thread .msg.muse').length === 1, all('#office-thread .msg.muse').length);
+    check('비서실: 대기 표시', all('#office-thread .pending-row').length === 1, all('#office-thread .pending-row').length);
+
+    var ackCalls = window.__calls.filter(function (c) { return c.path === '/api/muse-chat/ack'; });
+    check('비서실: 화면 표시 후 즉시 ack', ackCalls.length === 1 && ackCalls[0].body.ids.join(',') === 'of_1',
+      JSON.stringify(ackCalls.map(function (c) { return c.body; })));
+
+    /* ── 채팅방 탭 ── */
+    if (scene === 'office') {
+      api.switchTab('office');
+      publish();
+      return;
+    }
+
+    api.switchTab('room');
+    await api.pollRoom();
+    await sleep(60);
+
+    var roomBubbles = all('#room-thread .msg');
+    var badges = all('#room-thread .relay-badge');
+    check('채팅방: 말풍선 렌더', roomBubbles.length >= 6, roomBubbles.length);
+    check('채팅방: 중계문 배지 3개(2·3·4턴)', badges.length === 3, badges.length);
+    check('채팅방: 배지 문구(답변 완료 턴)', textOf(badges[0]) === '🤝 회의 2/4 · 피클AI 답변', textOf(badges[0]));
+    check('채팅방: 배지 문구(전달 중 턴)', textOf(badges[2]) === '🤝 회의 4/4 · 피클AI에게 전달 중', textOf(badges[2]));
+
+    var roomText = textOf(document.getElementById('room-thread'));
+    check('채팅방: [자동 회의 n/m] 머리말 제거', roomText.indexOf('[자동 회의') === -1, roomText.indexOf('[자동 회의'));
+    check('채팅방: 주제 원문 표시', roomText.indexOf('신제품 아이디어 회의') !== -1);
+    check('채팅방: 상태줄 대기 문구', textOf(document.getElementById('room-status-text')).indexOf('다음 답변을 기다려요') === 0,
+      textOf(document.getElementById('room-status-text')));
+
+    function bgOf(selector) {
+      var node = document.querySelector(selector);
+      return node ? getComputedStyle(node).backgroundColor : 'none';
+    }
+    check('색: 나 노랑 #FEE500', bgOf('#room-thread .msg.me .bubble') === 'rgb(254, 229, 0)', bgOf('#room-thread .msg.me .bubble'));
+    check('색: 피클AI 민트', bgOf('#room-thread .msg.pickle .bubble') === 'rgb(216, 245, 230)', bgOf('#room-thread .msg.pickle .bubble'));
+    check('색: 메타 뮤즈 연보라', bgOf('#room-thread .msg.muse .bubble') === 'rgb(233, 227, 251)', bgOf('#room-thread .msg.muse .bubble'));
+
+    check('가로 스크롤 없음(390px)', document.documentElement.scrollWidth <= 391, document.documentElement.scrollWidth);
+    var composer = document.getElementById('room-form');
+    var rect = composer.getBoundingClientRect();
+    check('입력창이 뷰포트 안(390px)', rect.left >= 0 && rect.right <= 391, JSON.stringify({ left: rect.left, right: rect.right }));
+    var sendRect = composer.querySelector('.send').getBoundingClientRect();
+    check('보내기 버튼이 잘리지 않음', sendRect.right <= 391 && sendRect.width >= 40, JSON.stringify({ right: sendRect.right, width: sendRect.width }));
+    var threadRect = document.getElementById('room-thread').getBoundingClientRect();
+    check('스레드 높이 확보(>200px)', threadRect.height > 200, threadRect.height);
+
+    /* 모드 토글 + 6턴 */
+    var meetingButton = document.querySelector('.mode-toggle button[data-mode="meeting"]');
+    meetingButton.click();
+    await sleep(20);
+    check('자동 회의 켜면 턴 알약 표시', !document.getElementById('turn-pills').hidden);
+    check('모드 sessionStorage 저장', sessionStorage.getItem('ai_office_room_mode') === 'meeting', sessionStorage.getItem('ai_office_room_mode'));
+    check('회의 안내 문구 변경', textOf(document.getElementById('room-hint')).indexOf('4턴 회의') === 0, textOf(document.getElementById('room-hint')));
+
+    document.querySelector('#turn-pills button[data-turns="6"]').click();
+    await sleep(20);
+    check('6턴 선택 반영', textOf(document.getElementById('room-hint')).indexOf('6턴 회의') === 0, textOf(document.getElementById('room-hint')));
+    check('턴 수 sessionStorage 저장', sessionStorage.getItem('ai_office_meeting_turns') === '6', sessionStorage.getItem('ai_office_meeting_turns'));
+    check('placeholder 회의용', document.getElementById('room-input').placeholder.indexOf('회의 주제') !== -1,
+      document.getElementById('room-input').placeholder);
+
+    api.sendRoom('가을 시즌 신제품 회의');
+    await sleep(120);
+    var sendCalls = window.__calls.filter(function (c) { return c.path === '/api/muse-chat/send'; });
+    var sent = sendCalls[sendCalls.length - 1];
+    check('회의 전송 body', !!sent && sent.body.meeting_turns === 6 && sent.body.channel === 'room' && sent.body.source === 'web',
+      sent ? JSON.stringify(sent.body) : 'no call');
+    check('전송 후 말풍선 추가', all('#room-thread .msg.me').length >= 3, all('#room-thread .msg.me').length);
+
+    /* 정리·되돌리기 */
+    var tidy = document.getElementById('tidy');
+    var beforeTidy = all('#room-thread .msg').length;
+    tidy.click();
+    await sleep(40);
+    var afterTidy = all('#room-thread .msg').length;
+    check('정리: 화면만 접힘', afterTidy < beforeTidy, beforeTidy + ' → ' + afterTidy);
+    check('정리: 버튼 라벨 되돌리기', textOf(tidy) === '되돌리기', textOf(tidy));
+    var tidyServerWrites = window.__calls.filter(function (c) { return c.path.indexOf('/api/muse-chat/ack') === 0 && c.method === 'POST'; }).length;
+    check('정리: 서버 변경 없음(ack 외 쓰기 없음)',
+      window.__calls.filter(function (c) { return c.method === 'POST' && c.path !== '/api/muse-chat/ack' && c.path !== '/api/muse-chat/send' && c.path !== '/api/auth/google'; }).length === 0,
+      tidyServerWrites);
+    tidy.click();
+    await sleep(40);
+    check('되돌리기: 원복', all('#room-thread .msg').length === beforeTidy, all('#room-thread .msg').length);
+
+    /* 1회 질문 전송 */
+    if (savedStateCheck()) {
+      document.querySelector('.mode-toggle button[data-mode="single"]').click();
+      await sleep(10);
+      check('1회 질문 모드에서 알약 숨김', document.getElementById('turn-pills').hidden);
+      api.sendRoom('한 번만 질문');
+      await sleep(80);
+      var single = sendCallsFor('한 번만 질문');
+      check('1회 질문은 meeting_turns=1', !!single && single.body.meeting_turns === 1, single ? JSON.stringify(single.body) : 'no call');
+    }
+
+    /* 401 → 로그아웃 */
+    window.__force401 = true;
+    await api.pollRoom().catch(function () {});
+    await sleep(60);
+    check('401이면 로그인 화면', !document.getElementById('login-gate').hidden && document.getElementById('app-view').hidden);
+    check('401이면 세션 삭제', sessionStorage.getItem('ai_office_session') === null, sessionStorage.getItem('ai_office_session'));
+    check('401 안내 문구', textOf(document.getElementById('login-error')).indexOf('세션이 만료') === 0, textOf(document.getElementById('login-error')));
+
+    publish();
+  }
+
+  function savedStateCheck() { return true; }
+
+  function sendCallsFor(text) {
+    var calls = window.__calls.filter(function (c) { return c.path === '/api/muse-chat/send' && c.body && c.body.message === text; });
+    return calls[calls.length - 1];
+  }
+
+  /* scene=room 이면 채팅방을 열고 회의 모드로 두고 화면을 보여 준다 */
+  function setupScene() {
+    if (scene !== 'room') return;
+    window.AIOffice.switchTab('room');
+    window.AIOffice.pollRoom().then(function () {
+      document.querySelector('.mode-toggle button[data-mode="meeting"]').click();
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    if (assert) {
+      setTimeout(run, 30);
+    } else {
+      document.body.classList.add('hide-results');
+      setTimeout(setupScene, 200);
+    }
+  });
+})();
+</script>
+</body>
+</html>
